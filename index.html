@@ -1,0 +1,543 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>hostinger-governor</title>
+<style>
+body{margin:0;background:#0d1117;color:#e6edf3;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;line-height:1.6}
+main{max-width:860px;margin:0 auto;padding:48px 24px}
+h1{font-size:2rem;margin:0 0 8px}
+.desc{color:#9da7b3;font-size:1.1rem;margin:0 0 8px}
+.forknote{background:#1c2129;border:1px solid #30363d;border-radius:8px;padding:10px 14px;color:#9da7b3;font-size:.9rem;margin:16px 0}
+.forknote a{color:#6ea8fe}
+article{background:#161b22;border:1px solid #30363d;border-radius:10px;padding:24px 28px;margin-top:20px}
+article h1,article h2,article h3{margin-top:1.2em}
+article a{color:#6ea8fe}
+article img{max-width:100%}
+article pre{background:#0d1117;padding:12px;border-radius:8px;overflow-x:auto}
+article code{background:#1c2129;padding:2px 6px;border-radius:4px;font-size:.9em}
+article pre code{background:none;padding:0}
+footer{margin-top:28px;font-size:.95rem}
+footer a{color:#6ea8fe;text-decoration:none;border:1px solid #30363d;border-radius:8px;padding:10px 16px;display:inline-block}
+</style></head><body><main>
+<h1>hostinger-governor</h1>
+<p class="desc">Keeps a Hostinger VPS from running out of CPU credits while spending every credi</p>
+<div class="forknote">This is a fork of <a href="https://github.com/olmezsoy/hostinger-governor">olmezsoy/hostinger-governor</a>, kept for reference and contributions. It is not an original project.</div>
+<article><h1>hostinger-governor</h1>
+<p>Hostinger gives each VPS a CPU credit bank and limits the VM when it is empty, but publishes no<br>
+balance. The governor estimates the balance from Hostinger's own CPU readings and caps <code class="notranslate">user.slice</code><br>
+so the bank does not run out. If Hostinger limits the VM anyway, the governor backs off until the<br>
+limit lifts.</p>
+<h2>Hostinger referral discount</h2>
+<div class="markdown-alert markdown-alert-tip"><p class="markdown-alert-title"><svg data-component="Octicon" class="octicon octicon-light-bulb mr-2" viewBox="0 0 16 16" version="1.1" width="16" height="16" aria-hidden="true"><path d="M8 1.5c-2.363 0-4 1.69-4 3.75 0 .984.424 1.625.984 2.304l.214.253c.223.264.47.556.673.848.284.411.537.896.621 1.49a.75.75 0 0 1-1.484.211c-.04-.282-.163-.547-.37-.847a8.456 8.456 0 0 0-.542-.68c-.084-.1-.173-.205-.268-.32C3.201 7.75 2.5 6.766 2.5 5.25 2.5 2.31 4.863 0 8 0s5.5 2.31 5.5 5.25c0 1.516-.701 2.5-1.328 3.259-.095.115-.184.22-.268.319-.207.245-.383.453-.541.681-.208.3-.33.565-.37.847a.751.751 0 0 1-1.485-.212c.084-.593.337-1.078.621-1.489.203-.292.45-.584.673-.848.075-.088.147-.173.213-.253.561-.679.985-1.32.985-2.304 0-2.06-1.637-3.75-4-3.75ZM5.75 12h4.5a.75.75 0 0 1 0 1.5h-4.5a.75.75 0 0 1 0-1.5ZM6 15.25a.75.75 0 0 1 .75-.75h2.5a.75.75 0 0 1 0 1.5h-2.5a.75.75 0 0 1-.75-.75Z"></path></svg>Tip</p><p><strong><a href="https://www.hostinger.com/pricing/vps-hosting?REFERRALCODE=ASNVARDA3ZHG" rel="nofollow">Get 20% off your first Hostinger plan</a></strong></p>
+<p>When I researched my own Hostinger plan, the influencer codes I found on YouTube gave 10% off.<br>
+This referral link gives you 20% instead. It's free to use, and I may earn a commission if you buy<br>
+through it.</p>
+<p>Open the full link; the code <code class="notranslate">ASNVARDA3ZHG</code> on its own won't apply the referral. Before paying,<br>
+check that your cart shows the 20% <code class="notranslate">REF_REFERRALDISCOUNT</code> discount.</p>
+<p>It's for new customers who haven't already been referred. Eligible services include hosting, VPS,<br>
+AI automation apps, email and AI Builder plans. Domain-related services aren't eligible. The<br>
+discount is for your first eligible purchase, not renewals.</p>
+</div>
+<h2>How it works</h2>
+<p>Hostinger meters VPS CPU in credits<br>
+(<a href="https://www.hostinger.com/support/how-cpu-credits-work-on-hostinger-vps/" rel="nofollow">How CPU credits work on Hostinger VPS</a>).<br>
+A plan earns a baseline of 60% of its vCPUs, spends what it uses, and holds at most three hours of<br>
+full use. At zero the whole VPS drops to a fraction of its CPU (30% on KVM 2, 4 and 8) until the<br>
+balance rebuilds, and while work keeps pressing on that limit, nothing is earned. A busy server can<br>
+stay limited for as long as the load lasts.</p>
+<p><a target="_blank" rel="noopener noreferrer" href="docs/how-it-works.svg"><img src="docs/how-it-works.svg" alt="Diagram of how hostinger-governor works. Hostinger holds the CPU credit bank, and the VPS cannot read its balance. Every 30 seconds by default, governor.service reads CPU and steal from the kernel, updates its estimate of the bank, and sets one shared CPU quota on user.slice: every login, governor exec jobs, and services or Docker you enroll. Everything else is measured, not capped. Every 30 minutes it fetches Hostinger's CPU readings in the background. Settled readings are replayed through Hostinger's rules and move the estimate up or down. The guest's own count, 1.05 × use + 0.04 vCPU or more, covers the 30 to 100 minutes no settled reading reaches yet. After two hours without a reading, or with no token, the estimate runs on the own count alone. Spending: every vCPU while the estimate is high, then a glide onto the 10% spending floor; with no governor, the same load empties the bank and Hostinger limits the VPS. When steal follows demand during a 20-second probe at 0.2 vCPU, which runs only while user.slice has work to cut (at least 0.4 vCPU on KVM 4 and up, 0.3 on KVM 1 and 2), and burners then find the VPS held at the plan's limit, or steal reaches 60% of demand and a quarter of the host limit, or burners find the VPS held at the plan's limit while work outside an idle user.slice presses on it, the governor treats the VPS as limited: it sets the estimate to 0 and holds user.slice below the host limit, down to 0.2 vCPU, until a lift test passes. At the lift, a limit whose first failed lift test found the VPS held at the plan's limit raises the pad billed on top of every reading and starts a quiet window before probing again. After any limit the estimate carries on from the guest's own count since the limit began. If the probe or cap check does not confirm a limit, the governor stays in Spending and retries in 10 minutes, doubling to 1 hour. A saved limit resumes on start. A restart keeps the estimate; after a reboot the time down counts at the most the VPS could have spent, or the estimate restarts at 0 without recent readings. While the daemon is not running, systemd holds user.slice, SSH included, at 0.2 vCPU by default." style="max-width: 100%;"></a></p>
+<p>The governor measures the whole machine and caps workloads placed under <code class="notranslate">user.slice</code>:</p>
+<ul>
+<li><strong>Estimates the balance.</strong> Every 30 minutes it fetches Hostinger's own CPU readings, through the<br>
+API or the broker, and replays the settled ones through the published credit rules. Readings move<br>
+the estimate both ways. No settled reading covers the last 30 to 100 minutes, so those come from<br>
+<code class="notranslate">/proc/stat</code>: 1.05 × busy cores + 0.04, plus what the last day's readings showed above that. A<br>
+reading under what the guest counted itself cannot be Hostinger's bill, so the own count stands in<br>
+for it. A reading counts for at most 1.3 × the guest's count + steal + 0.3 cores, so a feed that<br>
+breaks high cannot starve the box. Time nothing measured, as after a reboot or a hole in the<br>
+readings, counts at the most the VM could have spent until readings settle past it. After a<br>
+wall-clock step the estimate carries on from the own count.<br>
+<a href="docs/estimate.md">The credit estimate</a> has the details and the constants.</li>
+<li><strong>Fetches in the background.</strong> A fetch starts after the ceiling update, with at most one in<br>
+flight, so a slow provider or broker cannot delay CPU control. A failed fetch retries after a<br>
+minute, doubling to 30 minutes. After two hours without a settled reading the estimate runs on the<br>
+guest's own count alone, and <code class="notranslate">governor status</code> and <code class="notranslate">governor report</code> say since when. Without a<br>
+Hostinger token or broker it always runs that way.</li>
+<li><strong>Spends it.</strong> One shared CPU ceiling covers every login on the machine (<code class="notranslate">user.slice</code>). The<br>
+ceiling is the baseline plus the balance's surplus over the spending floor, spread across 30<br>
+minutes, minus what system services use. The floor is 10% of capacity. Work gets every core while<br>
+the balance is high, and the balance glides onto the floor instead of emptying. In the week-long<br>
+simulations the bank emptied only where Hostinger's real baseline was half the published one. See<br>
+<a href="docs/study-results.md">study results</a>; a simulation is not a guarantee of live Hostinger<br>
+behavior.</li>
+<li><strong>Tells a limit from noisy neighbours.</strong> Steal can come from either. When steal appears, the<br>
+governor compares steal with demand, cuts the quota for 20 seconds, then restores it. A limit's<br>
+steal should follow demand. The probe runs only while the slice's own demand, its busy CPU and its<br>
+share of the steal, is at least 0.4 cores (0.3 cores on KVM 1 and 2): below that the cut removes<br>
+too little. A probe that passes is not enough either. On a real, nearly idle box its two short<br>
+measurements scored noise and started false limits, so the governor then runs its burners, busy<br>
+loops on more cores than the plan's limit allows. A credit limit holds the VM at the plan's limit<br>
+whatever is asked of it, so only a VM the burners find held there starts a limit. Steal of 60% of<br>
+demand counts as a limit without a probe only when it is also a quarter of the host limit in<br>
+cores; otherwise a busy slice is still probed. Work outside an idle slice can still press on a<br>
+limit: when the whole VM sits near the host limit (85% of it up to +0.1 cores) with 15% steal or<br>
+more, the burners decide without a probe. After a confirmed credit lift, for as long as full use<br>
+takes to spend the 20% a lift leaves (36 minutes at cost on every plan, a few minutes less with<br>
+the margin, measured from the last failed lift test), only evident steal starts a limit. Failed<br>
+probes and cap checks back off from 10 minutes, doubling to an hour. Obvious or sharply increased<br>
+steal can bypass that cooldown. This is a heuristic; the guest cannot read the host's count of<br>
+throttled scheduling periods, so detection can be delayed and neighbours can cause false alarms.</li>
+<li><strong>Helps the VPS recover.</strong> Under a limit it sets the estimate to zero and reduces login and<br>
+enrolled-workload demand so earning can resume. It accounts for services outside the slice and<br>
+tightens every minute while demand still presses on the limit, down to a 20% quota of one core,<br>
+where the slice's own demand would feel the tighter quota. A load test requires less than 15%<br>
+demand steal and actual CPU delivery above the host limit. Tests start at the estimated recovery<br>
+point, or after the earliest possible idle recovery time. Failed tests back off for 2, 4, 8, then<br>
+15 minutes from completion. Probe and test intervals still count toward billed CPU, but cannot<br>
+tighten the quota or masquerade as outside demand.</li>
+<li><strong>Learns one thing from limits.</strong> The first lift test that fails says what holds the VM. If it<br>
+finds the VM held at the plan's limit, that is Hostinger's credit limit, and the bank emptied<br>
+while the estimate still showed credits. The governor turns those credits into a rate, multiplies<br>
+it by 1.25 and adds it to the pad, the cores it bills on top of every reading. A limit whose first<br>
+failed test finds the VM held higher is something else, such as Hostinger's sustained-use limit,<br>
+and teaches nothing. Neither does one whose first test passes, or one that found the estimate<br>
+already empty, as when work outside the slice spends the bank. Whatever the limit was, the<br>
+estimate carries on from what the guest's own count rebuilt since it began. Nothing from before<br>
+the limit comes back.</li>
+<li><strong>Keeps a fallback quota.</strong> The default is 20% of one core before startup, after shutdown or a<br>
+crash, and early in boot. Operators can choose a different fallback. The helper can change only<br>
+<code class="notranslate">user.slice</code>; recovery and probe floors still use 20%.</li>
+</ul>
+<p>The plan uses configured <code class="notranslate">vcpus</code>, or the kernel's CPU count when unset, with Hostinger's KVM rules.<br>
+Startup and CPU control never wait for the provider. Use <code class="notranslate">governor check-hostinger</code> to verify the<br>
+provider's VM details and addresses separately.</p>
+<p>The estimate has no modes and no settings. With a Hostinger token or broker configured, it follows<br>
+the readings. Without one it runs on the guest's own count. The <code class="notranslate">calibration</code>, <code class="notranslate">readings</code> and<br>
+<code class="notranslate">recovery</code> blocks of a v0.3 config still load; the daemon ignores them and logs one line naming<br>
+them. <code class="notranslate">sudo governor calibrate --reset</code> puts the pad and the addition learned from readings back to<br>
+their start.</p>
+<h2>Install</h2>
+<p>On the VPS, as root (systemd with cgroup v2; Ubuntu 22.04+ and Debian 12+ have it):</p>
+<div class="highlight highlight-source-shell"><pre class="notranslate">curl -fsSL https://github.com/olmezsoy/hostinger-governor/releases/latest/download/install.sh <span class="pl-k">|</span>
+  sudo bash -s -- --vm-id <span class="pl-k">&lt;</span>id<span class="pl-k">&gt;</span> --token-file <span class="pl-k">&lt;</span>path<span class="pl-k">&gt;</span> --timezone Europe/Istanbul</pre></div>
+<ul>
+<li><code class="notranslate">--vm-id</code>: your VM's id, from hPanel or <code class="notranslate">GET /api/vps/v1/virtual-machines</code>.</li>
+<li><code class="notranslate">--token-file</code>: a Hostinger API token (hPanel → Account → API). It is copied to<br>
+<code class="notranslate">/etc/governor/hostinger-token</code>, readable only by root and the governor. Treat it like a password:<br>
+it can manage the account. To keep it in a secret store instead, set<br>
+<code class="notranslate">"token_command": ["your-cli", "get", "hostinger"]</code> in the config. Both options give Governor the<br>
+raw token. For operation-only access without disclosing the token, use <code class="notranslate">request_command</code> instead.<br>
+See <a href="docs/hostinger-credentials.md">Hostinger credential isolation</a>.</li>
+<li><code class="notranslate">--consumer</code>: accepted for compatibility. All users can read status in <code class="notranslate">/run/governor/state.json</code>;<br>
+control requires root.</li>
+<li><code class="notranslate">--baseline-share</code>: baseline fraction for a new config, default <code class="notranslate">0.6</code>. Existing configs are kept;<br>
+change <code class="notranslate">baseline_share</code> there when you have evidence for different rules.</li>
+</ul>
+<p>The installer verifies the release checksum and installs:</p>
+<ul>
+<li>the binary at <code class="notranslate">/usr/local/bin/governor</code>;</li>
+<li>a <code class="notranslate">governor</code> system user with one sudo rule, for <code class="notranslate">/usr/local/libexec/governor-cap</code>, which sets the<br>
+ceiling;</li>
+<li>the <code class="notranslate">governor.service</code> unit;</li>
+<li><code class="notranslate">/etc/governor/config.json</code>;</li>
+<li><code class="notranslate">sysstat</code>, for report history.</li>
+</ul>
+<p>Release binaries and <code class="notranslate">deno task compile</code> embed V8's <code class="notranslate">--jitless</code> flag, so they run without allocating<br>
+executable memory at runtime. A service that directly runs <code class="notranslate">governor status</code> or <code class="notranslate">governor report</code><br>
+can set <code class="notranslate">MemoryDenyWriteExecute=yes</code>. For a one-shot report:</p>
+<div class="highlight highlight-source-shell"><pre class="notranslate">sudo systemd-run --wait --pipe -p MemoryDenyWriteExecute=yes /usr/local/bin/governor report 1</pre></div>
+<p>The installer leaves daemon hardening opt-in because <code class="notranslate">governor.service</code> needs sudo for CPU ceilings<br>
+and optional broker requests. <strong>The daemon opt-in requires systemd v255 or later.</strong> Before v255,<br>
+including Ubuntu 22.04 and Debian 12, systemd implies <code class="notranslate">NoNewPrivileges=yes</code> for <code class="notranslate">User=</code> services<br>
+with this setting, which prevents sudo. CI tests the opt-in on Linux 6.8 and later.</p>
+<p>Check <code class="notranslate">systemctl --version</code>, then create a dedicated drop-in:</p>
+<div class="highlight highlight-source-shell"><pre class="notranslate">sudo systemctl edit governor.service --drop-in=80-memory-deny-write-execute.conf</pre></div>
+<p>Add:</p>
+<div class="highlight highlight-source-ini"><pre class="notranslate"><span class="pl-en">[Service]</span>
+<span class="pl-k">MemoryDenyWriteExecute</span>=yes</pre></div>
+<p>Restart without the previous daemon's public state, then check that the new daemon accepts work<br>
+after setting its CPU ceiling. A plain restart could pass on the state the old daemon wrote while<br>
+stopping. This removes only the runtime snapshot; credit estimates in <code class="notranslate">/var/lib/governor</code> are kept.</p>
+<div class="highlight highlight-source-shell"><pre class="notranslate">sudo systemctl stop governor.service
+sudo rm -f /run/governor/state.json
+sudo systemctl start governor.service
+sudo governor <span class="pl-c1">exec</span> --wait 60 -- /usr/bin/true
+grep NoNewPrivs <span class="pl-s"><span class="pl-pds">"</span>/proc/<span class="pl-s"><span class="pl-pds">$(</span>systemctl show governor.service --property=MainPID --value<span class="pl-pds">)</span></span>/status<span class="pl-pds">"</span></span></pre></div>
+<p>The last command must print <code class="notranslate">NoNewPrivs: 0</code>.</p>
+<p>Hooks and other processes the daemon starts, including its sudo helpers, inherit the restriction.<br>
+Jobs started with <code class="notranslate">governor exec</code> run under their caller's settings instead. Hooks that start JIT<br>
+runtimes such as Node.js or Java will fail unless those runtimes use a compatible execution mode.<br>
+Remove this drop-in before installing or rolling back to a binary built with JIT enabled:</p>
+<div class="highlight highlight-source-shell"><pre class="notranslate">sudo rm /etc/systemd/system/governor.service.d/80-memory-deny-write-execute.conf
+sudo systemctl daemon-reload
+sudo systemctl restart governor.service</pre></div>
+<p>Running the installer again updates the governor and revokes the old consumer group's request<br>
+access. Before it stops the running daemon, it checks the existing config with the new binary and<br>
+stops the upgrade if that fails, for example on a key the new version doesn't know. It also gives<br>
+back to the <code class="notranslate">governor</code> user any of its state files a root run created, which the service couldn't<br>
+read otherwise. The first v1.0.0 start carries a v0.3 estimate over and starts from zero on anything<br>
+older; the <a href="CHANGELOG.md">changelog</a> lists what carries over. <code class="notranslate">--uninstall</code> removes the daemon and<br>
+its boot quota and lifts the ceiling. Workload routing configured separately is kept; remove those<br>
+service drop-ins or restore Docker's backup if you want to undo that routing.</p>
+<p>For guided operation-only API setup after installing Governor, run<br>
+<code class="notranslate">bash tools/setup-hostinger-broker.sh &lt;SSH-destination&gt;</code> from a checkout of the matching release. It<br>
+verifies the VPS, hides token input, asks before changing the server and restores the original<br>
+configuration if setup fails. See<br>
+<a href="docs/hostinger-credentials.md#guided-setup">the setup requirements and migration notes</a>.</p>
+<h2>Use it</h2>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Who</th>
+<th>How</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Scripts and other services</td>
+<td><code class="notranslate">governor status --json</code>, or read <code class="notranslate">/run/governor/state.json</code> (world-readable). Before starting heavy work, check <code class="notranslate">accepting</code>; it is false while Hostinger limits the machine.</td>
+</tr>
+<tr>
+<td>People</td>
+<td><code class="notranslate">governor report [hours]</code>: CPU, credits, Hostinger's readings, steal, each user's share, memory, swap, load, disk.</td>
+</tr>
+<tr>
+<td>Owners</td>
+<td><code class="notranslate">sudo governor limit off</code> when Hostinger support lifts a limit, <code class="notranslate">sudo governor limit on</code> to start one by hand (a limit already detected goes on), <code class="notranslate">sudo governor seed &lt;core-seconds&gt;</code> to set the balance.</td>
+</tr>
+<tr>
+<td>Events</td>
+<td>Executables in <code class="notranslate">/etc/governor/hooks.d</code> run as the <code class="notranslate">governor</code> user on limit and calibration events, with the event in <code class="notranslate">GOVERNOR_EVENT</code> and the state on stdin. See <code class="notranslate">examples/hooks.d</code>.</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p>A fresh install starts the estimate at zero because the real balance is unknown. It grows from<br>
+observed CPU use, and with a Hostinger token or broker the readings move it from the first pass on.<br>
+Readings from before the install are not replayed. Root can state a known balance with<br>
+<code class="notranslate">governor seed</code>. <code class="notranslate">initial_balance</code> in the config does the same for the very first start only: once a<br>
+daemon has run on the box, missing state is lost state and starts from zero.</p>
+<p>To run one control pass immediately, as root:</p>
+<div class="highlight highlight-source-shell"><pre class="notranslate">sudo governor tick</pre></div>
+<p>The command talks to the running daemon over its private <code class="notranslate">/run/governor/tick.sock</code> Unix socket. It<br>
+processes queued <code class="notranslate">limit</code>, <code class="notranslate">seed</code> and <code class="notranslate">calibrate --reset</code> requests, runs the same control pass as a<br>
+timed tick, and returns successfully only after <code class="notranslate">/var/lib/governor/persist.json</code> and<br>
+<code class="notranslate">/run/governor/state.json</code> are written. Calls run in sequence. Timed ticks keep their configured<br>
+interval; an on-demand pass does not restart the timer. A pass less than<br>
+<code class="notranslate">min(5 seconds, tick_seconds / 2)</code> after the last measured pass reuses its measurements while<br>
+applying queued commands, setting the quota and writing state. Its CPU use accumulates into the next<br>
+sample. This prevents tiny, noisy intervals from tightening a recovery quota or triggering a limit<br>
+probe. Limit probes run when a fresh sample is available and can take time. Readings fetches and<br>
+hooks continue in the background without delaying the pass.</p>
+<p>Verification scripts can check a limit without sleeping until the next tick:</p>
+<div class="highlight highlight-source-shell"><pre class="notranslate">sudo governor limit on
+sudo governor tick
+governor status --json
+sudo governor limit off
+sudo governor tick
+governor status --json</pre></div>
+<p><code class="notranslate">tick</code> exits nonzero if the daemon is unavailable, control or state writing fails, or no reply<br>
+arrives within 120 seconds. A timeout does not cancel an already requested pass. Both the CLI and<br>
+daemon must support <code class="notranslate">tick</code>; restart the daemon after upgrading the binary.</p>
+<p>If the control socket cannot start or stops accepting connections, the daemon logs the failure and<br>
+continues its timed passes. Fix the socket problem and restart the daemon to restore on-demand<br>
+ticks.</p>
+<p>Public <code class="notranslate">/run/governor/state.json</code> and <code class="notranslate">governor status --json</code> include <code class="notranslate">"schemaVersion": 1</code>. Hook<br>
+snapshots use the same version. This describes the public format, not the persisted credit estimate<br>
+or the resource report's separate <code class="notranslate">schema</code> field. Consumers should reject unsupported versions and<br>
+tolerate additional fields within a supported version. Older releases omit the field; the built-in<br>
+reader accepts that legacy format during upgrades.</p>
+<p>v1.0.0 keeps <code class="notranslate">schemaVersion: 1</code> and changes three fields under <code class="notranslate">credits</code>:</p>
+<ul>
+<li><code class="notranslate">credits.calibration</code> is gone.</li>
+<li><code class="notranslate">credits.staleSince</code> is new. It is the timestamp, in milliseconds, of the last settled reading<br>
+once none has arrived for two hours. Otherwise it is null.</li>
+<li><code class="notranslate">credits.anchor.applied</code> is true while the estimate stands on Hostinger's readings.</li>
+</ul>
+<p><code class="notranslate">credits.margin</code> still holds what the guest's own count charges, <code class="notranslate">mul</code> × busy cores + <code class="notranslate">add</code>, and<br>
+<code class="notranslate">credits.law.floor</code> is now 0.1.</p>
+<h2>Choose a fallback quota</h2>
+<p>The default <code class="notranslate">fallback_cpu_percent</code> is <code class="notranslate">20</code>, meaning <strong>0.2 of one vCPU</strong>, not 20% of the whole VPS.<br>
+On an eight-vCPU box, <code class="notranslate">150</code> means 1.5 cores shared by everyone in <code class="notranslate">user.slice</code>, including SSH and<br>
+enrolled services. A larger fallback can keep those services responsive while Governor is stopped.<br>
+It also gives up some credit protection.</p>
+<p>Add the setting to the existing <code class="notranslate">/etc/governor/config.json</code>, keeping its other fields:</p>
+<div class="highlight highlight-source-json"><pre class="notranslate">{ <span class="pl-ent">"fallback_cpu_percent"</span>: <span class="pl-c1">150</span> }</pre></div>
+<p>Validate and restart Governor:</p>
+<div class="highlight highlight-source-shell"><pre class="notranslate">sudo governor validate-config
+sudo systemctl restart governor.service</pre></div>
+<p>Runtime fallback calls read the current configuration. Re-run the matching-version installer to copy<br>
+the setting into the early-boot quota too; installation and upgrades keep existing configuration.<br>
+Missing fields use the default. Values must be whole numbers from 20 to the VM's vCPU count<br>
+times 100. Invalid or unreadable configuration uses the emergency default of 20 when applying a<br>
+fallback.</p>
+<p>Choose the value from the <strong>verified baseline</strong>, the CPU available while Hostinger limits the VM,<br>
+and the peak CPU used by services outside <code class="notranslate">user.slice</code>. Under an aggregate host limit, leave enough<br>
+room that:</p>
+<pre lang="text" class="notranslate"><code class="notranslate">fallback cores + peak outside cores + headroom &lt; min(baseline cores, host-limit cores)
+</code></pre>
+<p>For example, with the configured KVM 8 baseline of 4.8 cores, an aggregate limit of 2.4 cores, 0.4<br>
+cores outside the slice and 0.2 cores of headroom, a 150% fallback totals 2.1 cores. That fits those<br>
+assumptions. It is not a guarantee if Hostinger applies per-vCPU limits, the baseline differs,<br>
+outside usage spikes, or billing overhead exceeds the allowance. Keep 20 if those assumptions are<br>
+unknown. Outside services alone can prevent recovery; the slice quota cannot constrain them.</p>
+<p>This setting applies during service startup and after stopping or crashing. A stale status file<br>
+alone does <strong>not</strong> activate a watchdog or change the cap. It also does not change the 20% quota used<br>
+for detection probes or the governor's recovery floor.</p>
+<h2>Hook delivery</h2>
+<p>Place notification executables in <code class="notranslate">/etc/governor/hooks.d</code>. Hooks run as the <code class="notranslate">governor</code> user, with<br>
+<code class="notranslate">GOVERNOR_EVENT</code> naming <code class="notranslate">limit-start</code>, <code class="notranslate">limit-end</code> or <code class="notranslate">calibration</code>, and the captured public state<br>
+on stdin. CPU quota control happens first. Delivery runs in the background, preserving event order<br>
+and alphabetical hook order, so a slow notification destination cannot delay the control loop.</p>
+<p><code class="notranslate">limit-start</code> fires when the governor detects a limit and <code class="notranslate">limit-end</code> when a lift test passes.<br>
+<code class="notranslate">governor limit on</code> and <code class="notranslate">governor limit off</code> fire neither. <code class="notranslate">calibration</code> fires when a credit limit<br>
+raises the pad. <code class="notranslate">limit-classified</code>, <code class="notranslate">rules-mismatch</code> and <code class="notranslate">readings-invalid</code> no longer fire. Stale<br>
+readings have no hook; watch <code class="notranslate">credits.staleSince</code> in the public state. See<br>
+<a href="docs/estimate.md#credit-limits">the credit estimate</a>.</p>
+<p>Each hook has its own deadline. <code class="notranslate">hook_timeout_seconds</code> defaults to 60 and accepts 1 to 300 seconds.<br>
+It includes startup and writing stdin, even if the hook never reads it or ignores SIGTERM. Governor<br>
+kills the hook's ordinary process group at the deadline, cleans up children left behind when the<br>
+hook exits, and cancels active and queued work on shutdown. Hooks should finish their own children<br>
+before exiting, not launch detached background jobs.</p>
+<p>Delivery is best-effort, not durable: at most 16 events wait behind the active event and each<br>
+payload is limited to 1 MiB. Full queues or oversized payloads are dropped with a log message. Hook<br>
+failures are logged without copying their stdout or stderr into the daemon's logs. Notification<br>
+failure never changes credit accounting or job admission. Use a separate durable delivery process if<br>
+you need guaranteed notifications. See <code class="notranslate">examples/hooks.d</code> for a starting point.</p>
+<h2>Govern service workloads</h2>
+<p>All login sessions inherit the shared quota. Docker containers and system services need explicit<br>
+placement. <code class="notranslate">coverage.outsideCores</code> in <code class="notranslate">governor status --json</code> shows measured CPU outside the slice;<br>
+<code class="notranslate">coverage.recoveryBlocked</code> warns when those workloads alone prevent recovery. The estimate includes<br>
+that consumption, but the governor cannot reduce an unrelated cgroup's demand.</p>
+<p>For an individual cron job, including root's cron, run:</p>
+<div class="highlight highlight-source-shell"><pre class="notranslate">governor <span class="pl-c1">exec</span> -- /path/to/job arg1 arg2</pre></div>
+<p>This checks that the governor is accepting work and starts a systemd scope under the managed quota.<br>
+It exits 3 without running the command if work is not accepted. For cron jobs that should wait<br>
+instead of skipping an attempt, use a bounded wait, up to 86400 seconds:</p>
+<div class="highlight highlight-source-shell"><pre class="notranslate">governor <span class="pl-c1">exec</span> --wait 3600 -- /path/to/job arg1 arg2</pre></div>
+<p>Waiting does not reserve credits or guarantee a later run. Check exit codes and use a queue or retry<br>
+policy if every job must eventually run. The wait uses a monotonic deadline.</p>
+<p>Root uses the system manager; other users use their user manager, which must be available. Scopes<br>
+use <code class="notranslate">CPUWeight=1</code> so batch competes at low priority with sibling services. For an agent with its own<br>
+login user, the containing user slice still competes with web services under <code class="notranslate">user.slice</code>. Set its<br>
+weight explicitly, replacing <code class="notranslate">&lt;uid&gt;</code> with that user's numeric UID:</p>
+<div class="highlight highlight-source-shell"><pre class="notranslate">sudo systemctl set-property user-<span class="pl-k">&lt;</span>uid<span class="pl-k">&gt;</span>.slice CPUWeight=1</pre></div>
+<p>Weights affect siblings under contention; they are not CPU reservations. Enrollment alone does not<br>
+prioritize services over every login. Keep latency-sensitive services outside the slice if they must<br>
+avoid probe cuts, but account for their uncapped CPU use. For a service or the service activated by<br>
+a systemd timer:</p>
+<div class="highlight highlight-source-shell"><pre class="notranslate">sudo governor enroll-service heavy-job.service
+sudo systemctl restart heavy-job.service</pre></div>
+<p>Enrollment writes a <code class="notranslate">Slice=user.slice</code> drop-in and reloads systemd. The explicit restart applies it.<br>
+To place every cron child under the quota, enroll <code class="notranslate">cron.service</code> the same way. Existing processes<br>
+keep their placement until restarted. Check it with<br>
+<code class="notranslate">systemctl show heavy-job.service -p ControlGroup</code>.</p>
+<p>For rootful Docker:</p>
+<div class="highlight highlight-source-shell"><pre class="notranslate">sudo governor configure-docker
+sudo systemctl restart docker</pre></div>
+<p>The command preserves other daemon settings, validates the proposed config with <code class="notranslate">dockerd</code>, saves the<br>
+original in <code class="notranslate">/etc/docker/daemon.json.governor-backup</code>, and sets the default cgroup parent to<br>
+<code class="notranslate">user.slice</code> with the systemd cgroup driver. Existing containers must be recreated. Per-container or<br>
+Compose <code class="notranslate">cgroup_parent</code> overrides must also point to <code class="notranslate">user.slice</code>; daemon flags must not conflict<br>
+with the JSON settings. Check a running container's <code class="notranslate">/proc/&lt;pid&gt;/cgroup</code> to verify placement. These<br>
+settings follow<br>
+<a href="https://docs.docker.com/reference/cli/dockerd/#default-cgroup-parent" rel="nofollow">Docker's cgroup-parent documentation</a>.</p>
+<h2>Resource reports</h2>
+<p><code class="notranslate">governor report</code> exposes credits, reserve-aware burst runway, earning rate, quota and recovery,<br>
+per-user CPU, and CPU, steal, memory and load charts. Choose readable text, an HTML table-and-chart<br>
+layout, or structured JSON for your own integration:</p>
+<div class="highlight highlight-source-shell"><pre class="notranslate">governor report
+governor report 24 --format html
+governor report --format json</pre></div>
+<p>All formats are built in and read-only. No extra runtime, messaging account or Hostinger token is<br>
+needed. Connect the output to Slack, Telegram, a web dashboard, or whatever you use. Delivery and<br>
+command handling stay in your integration. The <a href="docs/resource-reports.md">report guide</a> covers the<br>
+data format and editable layout, including a browser preview template.</p>
+<p>For development, use the Deno version in <code class="notranslate">.tool-versions</code>, which CI and release builds install.<br>
+<code class="notranslate">deno task check</code> runs formatting, lint, type checks and tests, and stops under any other Deno<br>
+version. Installer migration tests also run with<br>
+<code class="notranslate">python3 -m unittest discover -s test -p '*_test.py'</code>. Release binaries need neither runtime<br>
+installed to produce resource reports.</p>
+<h2>Baseline verification</h2>
+<p>The directly fetched Hostinger article states a 60% baseline and matching capacities, but still<br>
+contains a 30% formula. Search-index copies have also shown different per-plan tables. The default<br>
+follows the directly fetched main table; it has not been confirmed against your VPS's billing. Ask<br>
+support to confirm your plan's rules. Under a truly idle workload, the published model predicts<br>
+recovery in 24 minutes at 60%, or 84 minutes at 30%. Each completed episode logs a<br>
+<code class="notranslate">recovery observation</code> with elapsed time, the configured idle minimum, a recovery prediction based<br>
+on observed charged CPU and conservative earning pauses, the baseline share, and whether a lift test<br>
+confirmed the limit. Read it with <code class="notranslate">journalctl -u governor.service</code>. While a limit lasts,<br>
+<code class="notranslate">governor report</code> shows how long it has run, the earliest idle recovery under the configured<br>
+baseline and the estimated earning pauses. Compare repeated real episodes with support's answer; the<br>
+guest cannot prove the host's earning pauses, billing, or exact lift time. Lift-test backoff can<br>
+also delay noticing a lift. The governor does not change the baseline automatically. Do not<br>
+intentionally exhaust a production VPS to measure it.</p>
+<p>If support or measurements establish a 30% baseline, set <code class="notranslate">"baseline_share": 0.3</code> in<br>
+<code class="notranslate">/etc/governor/config.json</code>, run <code class="notranslate">sudo governor validate-config</code>, then restart <code class="notranslate">governor.service</code>.<br>
+Changing the baseline resets the estimate. Capacity and recovery thresholds use the configured<br>
+baseline too.</p>
+<p>The governor keeps:</p>
+<ul>
+<li>top-process snapshots from hot or stolen moments in <code class="notranslate">/var/lib/governor/top/&lt;day&gt;.log</code>, for a week;</li>
+<li>its working state in <code class="notranslate">/var/lib/governor/persist.json</code>: the estimate, three hours of CPU samples<br>
+and 72 hours of settled readings. It is private to the governor.</li>
+</ul>
+<p>v0.3 also kept <code class="notranslate">history.json</code> and <code class="notranslate">history.log</code> there. v1.0.0 neither reads nor writes them, and you<br>
+can delete them.</p>
+<h2>Rule changes</h2>
+<p>Hostinger can change its CPU credit rules. The watcher compares article content, not the relative<br>
+"Updated ... ago" label, which can be stale in cached HTML. It records an absolute modification<br>
+timestamp when one is available.</p>
+<p><code class="notranslate">rules/hostinger-cpu-credits.json</code> records the version this code was reviewed against: a fingerprint<br>
+of the article text, the numbers the code depends on, and the sentences they come from. It does not<br>
+copy the article.</p>
+<p>The <code class="notranslate">Rules watch</code> workflow fetches the article every four hours. When the text differs from the<br>
+record, it opens an issue labelled <code class="notranslate">hostinger-rules</code> with the reviewed and live numbers, numbers it<br>
+can no longer find, contradictions inside the article, the new or changed lines, and whether the<br>
+code still agrees. Each version is reported once: a version counts as reported only when its exact<br>
+marker appears in an issue or comment from the workflow or someone with verified write access, so an<br>
+outside comment cannot silence an alert. Closing an issue without accepting it silences that<br>
+version. The page is read in one step without the GitHub token, and the issue is written in another<br>
+that never sees the page. Until a record exists, the first run opens an issue showing what the<br>
+watcher reads from the live page.</p>
+<p>To accept a version, update <code class="notranslate">src/plans.ts</code> if the rules changed, then record the article and commit:</p>
+<div class="highlight highlight-source-shell"><pre class="notranslate">deno task rules:accept
+git diff rules/</pre></div>
+<p><code class="notranslate">rules:accept</code> refuses a record missing any essential number (baseline, capacity formula, lift and<br>
+earning-pause thresholds, and the table row and limit for each plan) or one the code disagrees with.<br>
+<code class="notranslate">deno task check</code> enforces the same on the committed record. It covers the plan parameters in<br>
+<code class="notranslate">src/plans.ts</code> and <code class="notranslate">EARNING_PAUSE_SHARE</code>, which the simulator models; the rest of the article,<br>
+including the leftover 0.30 earning formula and the FAQ's 20% limit, is reported for review but not<br>
+enforced. <code class="notranslate">deno task rules:check</code> compares without writing.</p>
+<p>The daemon never reads the article. A help-center page is not a billing API: it contradicts itself<br>
+today, it can lag or lead real billing changes, and a governor that obeyed it would let anyone who<br>
+can edit or spoof that page decide how hard your VPS runs. Rule changes reach the governor as<br>
+reviewed releases; recovery observations are supporting evidence, not a trigger.</p>
+<p>GitHub can delay or skip scheduled runs, and disables schedules in public repositories after 60 days<br>
+without activity. To hear about a watcher that stopped, create a check with a dead man's switch such<br>
+as <a href="https://healthchecks.io" rel="nofollow">healthchecks.io</a> (period 4 hours, grace 12 hours) and save its ping URL<br>
+as the repository secret <code class="notranslate">RULES_WATCH_HEARTBEAT_URL</code>. Every run pings it. Failed runs, unreadable<br>
+pages and missing essential numbers ping <code class="notranslate">/fail</code>, even if an issue was successfully posted. The<br>
+service also alerts when pings stop. Without the secret, no heartbeat requests are sent.</p>
+<h2>Emergency access</h2>
+<p>The default fallback is a shared 20% quota of one CPU; <code class="notranslate">fallback_cpu_percent</code> can change it.<br>
+Repeated crashes can leave SSH sessions and enrolled services with very little CPU. From a root<br>
+shell or the provider console:</p>
+<div class="highlight highlight-source-shell"><pre class="notranslate">sudo systemctl stop governor.service
+sudo systemctl set-property --runtime user.slice CPUQuota=</pre></div>
+<p>This removes credit protection until the daemon restarts. Fix the configuration or service failure,<br>
+then run <code class="notranslate">sudo systemctl start governor.service</code> to reapply protection. Raising the fallback is not<br>
+universally safe when the host limits individual vCPUs.</p>
+<h2>Simulations</h2>
+<p>Run repository checks with the Deno version in <code class="notranslate">.tool-versions</code>, which CI installs. Every task<br>
+except the rules watcher's stops under any other version:</p>
+<div class="highlight highlight-source-shell"><pre class="notranslate">deno task check
+python3 -m unittest discover -s <span class="pl-c1">test</span> -p <span class="pl-s"><span class="pl-pds">'</span>*_test.py<span class="pl-pds">'</span></span></pre></div>
+<p>The test task needs unrestricted <code class="notranslate">--allow-run</code> because Deno requires that permission to signal<br>
+negative PIDs for hook process-group cleanup. Tests also invoke Bash and the Deno CLI. This does not<br>
+widen the daemon's sudo grants. Child CLI tests use explicit permissions, not unrestricted<br>
+<code class="notranslate">deno eval</code>. Writable test data stays in ignored <code class="notranslate">test/.tmp</code> directories and each test removes its<br>
+own directory. Tracked <code class="notranslate">test/fixtures</code> remains read-only. The Linux smoke test only runs on<br>
+disposable GitHub-hosted runners. <code class="notranslate">deno task smoke:linux &lt;binary&gt;</code> builds a JIT-enabled copy of the<br>
+current source in its own temporary directory and removes it on exit. This fixture verifies<br>
+installation and CPU control, then must abort under MDWE as a negative control. The jitless binary<br>
+must run <code class="notranslate">version</code>, <code class="notranslate">status --json</code> and <code class="notranslate">report 1</code> under MDWE as root and a regular user. On systemd<br>
+255+, the smoke test also applies the daemon drop-in and checks work admission before broker tests.</p>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Runner</th>
+<th>Architecture</th>
+<th>Broker coverage</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Ubuntu 22.04</td>
+<td>x86_64</td>
+<td>Skipped; systemd 249 lacks encrypted credentials.</td>
+</tr>
+<tr>
+<td>Ubuntu 24.04</td>
+<td>x86_64 and ARM64</td>
+<td>Full localhost SSH, sudo I/O logging, credential and systemd flow with an offline API fixture and dummy token.</td>
+</tr>
+<tr>
+<td>Ubuntu 26.04</td>
+<td>x86_64</td>
+<td>Production sudo grant with sudo-rs; full broker integration is not run.</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p>The release workflow also runs on pull requests. It builds both Linux packages and runs the full<br>
+Ubuntu 24.04 x86_64 smoke test before publication. Only a <code class="notranslate">v*</code> tag can execute the publish step; the<br>
+other CI matrix jobs are separate checks.</p>
+<p>The supplied second-by-second simulator runs the real governor against seeded workloads:</p>
+<div class="highlight highlight-source-shell"><pre class="notranslate">deno task sim                                 <span class="pl-c"><span class="pl-c">#</span> 15 week-long scenarios, seed 1</span>
+deno task sim <span class="pl-s"><span class="pl-pds">"</span>hidden overhead<span class="pl-pds">"</span></span> 5 --episodes  <span class="pl-c"><span class="pl-c">#</span> scenarios by name, seeds 1 to 5</span>
+deno task sim --detection                     <span class="pl-c"><span class="pl-c">#</span> 25 limit-detection scenarios</span>
+deno task sim --studies S3                    <span class="pl-c"><span class="pl-c">#</span> one eight-week study</span>
+deno task sim:check                           <span class="pl-c"><span class="pl-c">#</span> all 23 studies against docs/study-results.json</span>
+deno task sim:record                          <span class="pl-c"><span class="pl-c">#</span> rewrite that record</span></pre></div>
+<p>The week-long scenarios model neighbour steal, billing overhead, stops, outside workloads, alternate<br>
+baselines, and aggregate or per-vCPU limits. Scheduling and host earning windows are assumptions.<br>
+The original model freezes a growing bank while pressing; the <code class="notranslate">paused earning debits CPU</code> scenarios<br>
+instead subtract CPU consumption during pauses. <code class="notranslate">used_pct</code> compares billed CPU with the theoretical<br>
+baseline, including paused time, not actual earned-credit utilization. The 23 studies in<br>
+<code class="notranslate">test/studies.ts</code> each change one condition over eight weeks: a billing gap, a meter jump, a broken<br>
+feed, an API outage, a hole in the readings, a reboot, lost state, a wrong clock. They run in under<br>
+two minutes in sequence.</p>
+<p><a href="docs/study-results.md">Study results</a> has the numbers. No model here validates live billing.</p>
+<h2>Limits</h2>
+<ul>
+<li>The estimate assumes Hostinger bills what its readings show plus a small constant. If real billing<br>
+runs above the readings, the box takes a credit limit, the pad learns the difference, and that<br>
+costs throttled time. v0.3 had the same exposure in <code class="notranslate">apply</code>.</li>
+<li>Little of this is verified on real hardware. Measured: Hostinger's readings against the guest's<br>
+own count on two KVM 8 boxes over 10 days (1.0463 × guest cores + 0.0193) and on one live box<br>
+(1.0075 × guest cores + 0.106); readings rising about half a core per stolen core on one box; and<br>
+19 false credit limits in 13 days on a live box running v0.3.1 in <code class="notranslate">apply</code>, which v0.3.2's<br>
+detection gates were written to stop.</li>
+<li>Never observed on a governed box: a real credit limit, a drift or jump in Hostinger's meter, a<br>
+sustained-use limit, whether Hostinger bills stolen CPU, or any plan below KVM 8. What the<br>
+governor does in those cases comes from <a href="docs/study-results.md">simulation</a> only.</li>
+<li>Sustained work above the baseline (4.8 vCPU on KVM 8) cannot fit; it runs slower instead. If that<br>
+is your normal load, a plan with dedicated vCPUs is the fix.</li>
+<li>Hostinger also throttles sustained high use as potential abuse, on rules it does not publish. The<br>
+governor starts no limit for a cap above the plan's limit, since no probe can tell one from busy<br>
+neighbours. A sustained-use limit that holds the VM at the plan's limit or under looks like a<br>
+credit limit and is treated as one, pad included. The governor cannot predict either limit.</li>
+<li>A settled reading is taken as final. If Hostinger revised older readings upward, the estimate<br>
+would miss the difference until a limit taught the pad. Seven days of comparing the newest reading<br>
+with its later values on a real box showed no revision.</li>
+<li>A limit the governor does not recognise keeps earning in the estimate, so the estimate reads above<br>
+the bank until the limit is recognised. One known case: Hostinger limits each vCPU, the slice is<br>
+idle, and one light thread outside it presses on its vCPU's share. No probe or burner check starts<br>
+for that, and work that arrives later can spend into a second limit.</li>
+<li>Time the daemon did not watch earns nothing in the estimate, because a limit may have come and<br>
+gone unseen. After a long stop or a reboot the estimate reads low until the bank is next full.</li>
+<li>The burner test is the last word on a limit that steal alone does not make evident, and it can be<br>
+wrong both ways. Neighbours who take half of what the burners ask make the VM look held at the<br>
+plan's limit, which starts a false limit for about 24 minutes. A burner test that fails to run<br>
+counts as a failed check, so a real limit behind it waits out the cooldown, up to an hour.</li>
+<li>Limit detection needs three passes. With <code class="notranslate">tick_seconds</code> above 100 that takes longer than five<br>
+minutes, and a limit is recognised later by as much. The default is 30.</li>
+<li>System services and containers outside <code class="notranslate">user.slice</code> are measured, not capped. Enroll heavy work<br>
+using the commands above. The governor cannot guarantee recovery while outside demand remains<br>
+above the host limit. Limits that outside work causes can still raise the pad a little, when the<br>
+estimate is just above empty as they begin, and only <code class="notranslate">sudo governor calibrate --reset</code> lowers it.</li>
+<li>An aggregate quota cannot guarantee recovery under per-vCPU throttling. Uncapped system work can<br>
+share a throttled vCPU with the slice, and the 20% slice floor does not help there. Aggregate<br>
+outside CPU can look harmless while a single vCPU is overloaded. Reduce or reroute that work and<br>
+verify the deployed rules; lift-test backoff alone cannot fix it.</li>
+<li>Limit detection's thresholds are in cores: a probe needs 0.4 cores of slice demand, and the<br>
+pinned-at-the-cap entry needs the VM between 85% of the host limit and 0.1 cores above it. The<br>
+simulations in this repository model KVM 8 only, so on smaller plans, where the host limit is 0.4<br>
+to 1.2 cores, they are unvalidated.</li>
+<li>Readings lag by 30 to 100 minutes. A jump in Hostinger's meter inside that window is invisible<br>
+until a reading settles, and can cost a limit first.</li>
+<li>Hostinger may change its rules. They live in <code class="notranslate">src/plans.ts</code>; check that article when it announces<br>
+changes.</li>
+</ul>
+<p>Built for my own servers and shared as is. Issues and PRs are welcome but not promised a reply. MIT<br>
+license.</p></article>
+<footer><a href="https://github.com/ZiadtahaM/hostinger-governor">View on GitHub</a></footer>
+</main></body></html>
